@@ -1,0 +1,130 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/../src/autoload.php';
+
+use BlackCat\Storage\Client\StorageClient;
+use BlackCat\Storage\Config\StorageConfig;
+use BlackCat\Storage\Integrity\IntegrityChecker;
+
+$configPath = $argv[1] ?? getenv('BLACKCAT_STORAGE_CONFIG') ?? __DIR__ . '/../config/example.storage.php';
+$command = $argv[2] ?? 'driver:list';
+$args = array_slice($argv, 3);
+
+$config = StorageConfig::fromFile($configPath);
+$client = new StorageClient($config);
+$checker = new IntegrityChecker();
+
+try {
+    match ($command) {
+        'driver:list' => cmd_driver_list($config),
+        'put' => cmd_put($client, $args),
+        'get' => cmd_get($client, $args),
+        'delete' => cmd_delete($client, $args),
+        'list' => cmd_list($client, $args),
+        'integrity:check' => cmd_integrity_check($client, $checker, $args),
+        default => usage("Unknown command {$command}"),
+    };
+} catch (Throwable $e) {
+    fwrite(STDERR, "[storage] {$e->getMessage()}\n");
+    exit(1);
+}
+
+function usage(string $message = ''): never
+{
+    if ($message !== '') {
+        fwrite(STDERR, $message . PHP_EOL);
+    }
+
+    fwrite(STDERR, <<<TXT
+Usage: storage <config> <command> [args]
+Commands:
+  driver:list
+  put <path> <file>
+  get <path> [output-file]
+  delete <path>
+  list [prefix]
+  integrity:check <path> <sha256>
+TXT);
+    exit(1);
+}
+
+function cmd_driver_list(StorageConfig $config): void
+{
+    $drivers = config_drivers($config);
+    foreach ($drivers as $name => $definition) {
+        $driver = $definition['driver'] ?? 'in-memory';
+        printf("- %s\t%s\n", $name, $driver);
+    }
+}
+
+function cmd_put(StorageClient $client, array $args): void
+{
+    $path = $args[0] ?? null;
+    $file = $args[1] ?? null;
+    if ($path === null || $file === null) {
+        usage('put <path> <file>');
+    }
+
+    $contents = (string) file_get_contents($file);
+    $client->put($path, $contents);
+    echo "uploaded {$path}\n";
+}
+
+function cmd_get(StorageClient $client, array $args): void
+{
+    $path = $args[0] ?? null;
+    if ($path === null) {
+        usage('get <path> [output]');
+    }
+    $contents = $client->get($path);
+    $output = $args[1] ?? null;
+    if ($output) {
+        file_put_contents($output, $contents);
+        echo "saved {$output}\n";
+    } else {
+        echo $contents . PHP_EOL;
+    }
+}
+
+function cmd_delete(StorageClient $client, array $args): void
+{
+    $path = $args[0] ?? null;
+    if ($path === null) {
+        usage('delete <path>');
+    }
+    $client->delete($path);
+    echo "deleted {$path}\n";
+}
+
+function cmd_list(StorageClient $client, array $args): void
+{
+    $prefix = $args[0] ?? '';
+    $files = $client->list($prefix);
+    foreach ($files as $file) {
+        echo $file . PHP_EOL;
+    }
+}
+
+function cmd_integrity_check(StorageClient $client, IntegrityChecker $checker, array $args): void
+{
+    $path = $args[0] ?? null;
+    $hash = $args[1] ?? null;
+    if ($path === null || $hash === null) {
+        usage('integrity:check <path> <sha256>');
+    }
+
+    $result = $checker->verify($client->driver(), $path, $hash);
+    echo $result ? "ok\n" : "mismatch\n";
+}
+
+function config_drivers(StorageConfig $config): array
+{
+    $ref = new ReflectionClass($config);
+    $prop = $ref->getProperty('drivers');
+    $prop->setAccessible(true);
+
+    return $prop->getValue($config) ?? [];
+}
